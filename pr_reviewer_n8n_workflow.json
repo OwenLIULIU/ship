@@ -1,0 +1,1039 @@
+{
+  "name": "Global PR AI Reviewer (Phase 2.5 - CI Gatekeeper + Conflict Resolution)",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "minutes",
+              "minutesInterval": 1
+            }
+          ]
+        }
+      },
+      "id": "trigger",
+      "name": "Every 1 Minute",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1,
+      "position": [
+        100,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "url": "=https://api.github.com/search/issues?q=is:pr+is:open+author:{{ $env.GITHUB_USER }}+-label:ai-reviewed",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=token {{ $env.GITHUB_TOKEN }}"
+            }
+          ]
+        }
+      },
+      "id": "search_prs",
+      "name": "Search Open PRs",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [
+        250,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "fieldToSplitOut": "items",
+        "options": {}
+      },
+      "id": "split_prs",
+      "name": "Iterate PRs",
+      "type": "n8n-nodes-base.itemLists",
+      "typeVersion": 3,
+      "position": [
+        400,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "url": "={{ $json.pull_request.url }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=token {{ $env.GITHUB_TOKEN }}"
+            }
+          ]
+        }
+      },
+      "id": "get_pr",
+      "name": "Get PR Info",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [
+        550,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "url": "={{ $('Get PR Info').item.json.base.repo.url }}/commits/{{ $('Get PR Info').item.json.head.sha }}/check-runs",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=token {{ $env.GITHUB_TOKEN }}"
+            }
+          ]
+        }
+      },
+      "id": "get_ci_status",
+      "name": "Get CI Status",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [
+        700,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "string": [
+            {
+              "value1": "={{ $json.check_runs.some(c => c.status === 'in_progress' || c.status === 'queued') ? 'pending' : ($json.total_count === 0 ? 'no_ci' : ($json.check_runs.every(c => c.conclusion === 'success' || c.conclusion === 'neutral' || c.conclusion === 'skipped') ? 'success' : 'failure')) }}",
+              "operation": "equal",
+              "value2": "success"
+            }
+          ]
+        }
+      },
+      "id": "ci_gate",
+      "name": "Is CI Success?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 1,
+      "position": [
+        850,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "url": "={{ $('Get PR Info').item.json.url }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=token {{ $env.GITHUB_TOKEN }}"
+            },
+            {
+              "name": "Accept",
+              "value": "application/vnd.github.v3.diff"
+            }
+          ]
+        }
+      },
+      "id": "get_diff",
+      "name": "Get PR Diff",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [
+        1000,
+        150
+      ]
+    },
+    {
+      "parameters": {
+        "url": "=http://multica-backend:8080/api/issues/{{ $('Get PR Info').item.json.head.ref.split('/').pop() }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{ $env.MULTICA_API_TOKEN }}"
+            },
+            {
+              "name": "X-Workspace-ID",
+              "value": "={{ $env.DEFAULT_WORKSPACE_ID }}"
+            }
+          ]
+        },
+        "options": {
+          "response": {
+            "response": {
+              "neverError": true
+            }
+          }
+        }
+      },
+      "id": "get_multica_issue",
+      "name": "Get Multica Issue",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.1,
+      "position": [
+        1000,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.OPENAI_BASE_URL.replace(/\\/$/, '') }}/chat/completions",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ { model: $env.OPENAI_MODEL_NAME, messages: [ { role: 'system', content: 'You are a professional code reviewer. Assess the following git diff against the provided Business Requirements. Output JSON: { \"approved\": true/false, \"summary\": \"review comments...\" }' }, { role: 'user', content: '### Business Requirements\\nTitle: ' + ($node['Get Multica Issue'].json.title || 'Unknown') + '\\nDescription: ' + ($node['Get Multica Issue'].json.description || 'No description provided') + '\\n\\n### Code Diff\\n' + ($node['Get PR Diff'].json.data || JSON.stringify($node['Get PR Diff'].json)) } ], response_format: { type: 'json_object' } } }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{ $env.OPENAI_API_KEY }}"
+            }
+          ]
+        }
+      },
+      "id": "llm_review",
+      "name": "LLM Review",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [
+        1150,
+        150
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $('Get PR Info').item.json.comments_url }}",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"body\": \"\ud83e\udd16 **AI Code Review Summary**\\n\\n{{ JSON.parse($node['LLM Review'].json.choices[0].message.content).summary }}\"\n}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=token {{ $env.GITHUB_TOKEN }}"
+            }
+          ]
+        }
+      },
+      "id": "post_github_comment",
+      "name": "Post GitHub Comment",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [
+        1300,
+        150
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $('Get PR Info').item.json.issue_url }}/labels",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"labels\": [\"ai-reviewed\"]\n}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=token {{ $env.GITHUB_TOKEN }}"
+            }
+          ]
+        }
+      },
+      "id": "add_label",
+      "name": "Add ai-reviewed Label",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [
+        1450,
+        150
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=http://multica-backend:8080/api/issues/{{ $('Get PR Info').item.json.head.ref.split('/').pop() }}/comments",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"content\": \"**QA \u673a\u5668\u4eba**\uff1a\u5df2\u5b8c\u6210\u4ee3\u7801\u5ba1\u67e5\u3002\\n\\n{{ JSON.parse($('LLM Review').item.json.choices[0].message.content).summary }}\\n\\n[\u67e5\u770b PR]({{ $('Get PR Info').item.json.html_url }})\"\n}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{ $env.MULTICA_API_TOKEN }}"
+            },
+            {
+              "name": "X-Workspace-ID",
+              "value": "={{ $env.DEFAULT_WORKSPACE_ID }}"
+            }
+          ]
+        }
+      },
+      "id": "post_multica",
+      "name": "Post Multica Result",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [
+        1600,
+        150
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "boolean": [
+            {
+              "value1": "={{ JSON.parse($('LLM Review').item.json.choices[0].message.content).approved }}",
+              "operation": "equal",
+              "value2": true
+            }
+          ]
+        }
+      },
+      "id": "check_approval",
+      "name": "Is Approved?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 1,
+      "position": [
+        1750,
+        150
+      ]
+    },
+    {
+      "parameters": {
+        "url": "={{ $('Get PR Info').item.json.url }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=token {{ $env.GITHUB_TOKEN }}"
+            }
+          ]
+        }
+      },
+      "id": "check_mergeable",
+      "name": "Check Mergeable",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [
+        1900,
+        50
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "boolean": [
+            {
+              "value1": "={{ $json.mergeable }}",
+              "value2": true
+            }
+          ]
+        }
+      },
+      "id": "is_mergeable",
+      "name": "Is Mergeable?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 1,
+      "position": [
+        2050,
+        50
+      ]
+    },
+    {
+      "parameters": {
+        "method": "PUT",
+        "url": "={{ $('Get PR Info').item.json.url }}/merge",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"merge_method\": \"squash\",\n  \"commit_title\": \"Auto-merge: AI review passed\",\n  \"commit_message\": \"{{ JSON.parse($('LLM Review').item.json.choices[0].message.content).summary }}\"\n}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=token {{ $env.GITHUB_TOKEN }}"
+            }
+          ]
+        }
+      },
+      "id": "auto_merge",
+      "name": "Auto Merge PR",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [
+        2200,
+        -50
+      ]
+    },
+    {
+      "parameters": {
+        "method": "PUT",
+        "url": "={{ $('Get PR Info').item.json.url }}/update-branch",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"expected_head_sha\": \"{{ $('Get PR Info').item.json.head.sha }}\"\n}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=token {{ $env.GITHUB_TOKEN }}"
+            },
+            {
+              "name": "Accept",
+              "value": "application/vnd.github.v3+json"
+            }
+          ]
+        },
+        "options": {
+          "response": {
+            "response": {
+              "neverError": true
+            }
+          }
+        }
+      },
+      "id": "try_update_branch",
+      "name": "Try Update Branch",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [
+        2200,
+        150
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "number": [
+            {
+              "value1": "={{ $json.statusCode || 202 }}",
+              "operation": "equal",
+              "value2": 202
+            }
+          ]
+        }
+      },
+      "id": "update_success",
+      "name": "Update Succeeded?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 1,
+      "position": [
+        2350,
+        150
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $('Get PR Info').item.json.comments_url }}",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"body\": \"\ud83d\udd04 **Conflict Resolver**: Branch was behind main. Auto-rebase initiated. Will re-check on next cycle.\"\n}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=token {{ $env.GITHUB_TOKEN }}"
+            }
+          ]
+        }
+      },
+      "id": "post_rebase_comment",
+      "name": "Post Rebase Comment",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [
+        2500,
+        50
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $('Get PR Info').item.json.comments_url }}",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"body\": \"\u26a0\ufe0f **Conflict Resolver**: This PR has merge conflicts that cannot be automatically resolved. A conflict resolution task has been created for the Agent.\"\n}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=token {{ $env.GITHUB_TOKEN }}"
+            }
+          ]
+        }
+      },
+      "id": "post_conflict_comment",
+      "name": "Post Conflict Comment",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [
+        2500,
+        250
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=http://multica-backend:8080/api/issues/{{ $('Get PR Info').item.json.head.ref.split('/').pop() }}/comments",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"content\": \"\u26a0\ufe0f **QA \u673a\u5668\u4eba**\uff1aPR \u5b58\u5728\u5408\u5e76\u51b2\u7a81\uff0c\u81ea\u52a8 rebase \u5931\u8d25\u3002\u8bf7\u624b\u52a8\u89e3\u51b3\u51b2\u7a81\u540e\u91cd\u65b0\u63a8\u9001\u3002\\n\\n[\u67e5\u770b PR]({{ $('Get PR Info').item.json.html_url }})\"\n}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{ $env.MULTICA_API_TOKEN }}"
+            },
+            {
+              "name": "X-Workspace-ID",
+              "value": "={{ $env.DEFAULT_WORKSPACE_ID }}"
+            }
+          ]
+        }
+      },
+      "id": "post_conflict_multica",
+      "name": "Notify Multica Conflict",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [
+        2650,
+        250
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $('Get PR Info').item.json.comments_url }}",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"body\": \"\u274c **CI Gatekeeper Result**: Check Runs failed. AI Review skipped. Please fix CI errors first.\"\n}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=token {{ $env.GITHUB_TOKEN }}"
+            }
+          ]
+        }
+      },
+      "id": "post_ci_failed_comment",
+      "name": "Post CI Failed Comment",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [
+        1000,
+        450
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $('Get PR Info').item.json.issue_url }}/labels",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"labels\": [\"ai-reviewed\"]\n}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=token {{ $env.GITHUB_TOKEN }}"
+            }
+          ]
+        }
+      },
+      "id": "add_label_failed",
+      "name": "Add Label (Failed)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [
+        1150,
+        450
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "string": [
+            {
+              "value1": "={{ $json.check_runs.some(c => c.status === 'in_progress' || c.status === 'queued') ? 'pending' : ($json.total_count === 0 ? 'no_ci' : ($json.check_runs.every(c => c.conclusion === 'success' || c.conclusion === 'neutral' || c.conclusion === 'skipped') ? 'success' : 'failure')) }}",
+              "operation": "equal",
+              "value2": "failure"
+            }
+          ]
+        }
+      },
+      "id": "ci_failed",
+      "name": "Is CI Failed?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 1,
+      "position": [
+        850,
+        450
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "boolean": [
+            {
+              "value1": "={{ $json.mergeable === false }}",
+              "value2": true
+            }
+          ]
+        }
+      },
+      "id": "is_conflict",
+      "name": "Is Conflict?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 1,
+      "position": [
+        2050,
+        150
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const labels = $('Get PR Info').item.json.labels.map(l => l.name);\nlet retries = 0;\nif (labels.includes('ai-retry-1')) retries = 1;\nif (labels.includes('ai-retry-2')) retries = 2;\nif (labels.includes('ai-retry-3')) retries = 3;\n$input.item.json.ai_retries = retries;\nreturn $input.item;"
+      },
+      "id": "calculate_retries",
+      "name": "Calculate Retries",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        950,
+        150
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "number": [
+            {
+              "value1": "={{ $json.ai_retries }}",
+              "operation": "smaller",
+              "value2": 3
+            }
+          ]
+        }
+      },
+      "id": "check_max_retries",
+      "name": "Check Max Retries",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 1,
+      "position": [
+        1100,
+        150
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $('Get PR Info').item.json.comments_url }}",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"body\": \"\ud83d\udeab **Max Retries Exceeded**\\n\\nThis PR has been rejected by the AI reviewer 3 times. Automatic review is now disabled. Please request a manual review from a human maintainer.\"\n}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=token {{ $env.GITHUB_TOKEN }}"
+            }
+          ]
+        }
+      },
+      "id": "post_max_retries_comment",
+      "name": "Post Max Retries Comment",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [
+        1300,
+        350
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=http://multica-backend:8080/api/issues/{{ $('Get PR Info').item.json.head.ref.split('/').pop() }}/comments",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"content\": \"\ud83d\udeab **QA \u673a\u5668\u4eba**\uff1a\u8be5 PR \u5df2\u7ecf\u88ab AI \u62d2\u7edd\u4e86 3 \u6b21\uff0c\u89e6\u53d1\u4e86\u6700\u5927\u5faa\u73af\u4fdd\u62a4\u3002\u81ea\u52a8\u4ee3\u7801\u5ba1\u67e5\u5df2\u6682\u505c\uff0c\u8bf7\u4eba\u7c7b\u5f00\u53d1\u8005\u4ecb\u5165\u5904\u7406\uff01\\n\\n[\u67e5\u770b PR]({{ $('Get PR Info').item.json.html_url }})\"\n}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{ $env.MULTICA_API_TOKEN }}"
+            },
+            {
+              "name": "X-Workspace-ID",
+              "value": "={{ $env.DEFAULT_WORKSPACE_ID }}"
+            }
+          ]
+        }
+      },
+      "id": "notify_max_retries",
+      "name": "Notify Max Retries Multica",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [
+        1450,
+        350
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $('Get PR Info').item.json.issue_url }}/labels",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"labels\": [\"ai-retry-{{ $('Calculate Retries').item.json.ai_retries + 1 }}\"]\n}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=token {{ $env.GITHUB_TOKEN }}"
+            }
+          ]
+        }
+      },
+      "id": "increment_retry",
+      "name": "Increment Retry Label",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [
+        2200,
+        250
+      ]
+    }
+  ],
+  "connections": {
+    "Every 1 Minute": {
+      "main": [
+        [
+          {
+            "node": "Search Open PRs",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Search Open PRs": {
+      "main": [
+        [
+          {
+            "node": "Iterate PRs",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Iterate PRs": {
+      "main": [
+        [
+          {
+            "node": "Get PR Info",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get PR Info": {
+      "main": [
+        [
+          {
+            "node": "Get CI Status",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get CI Status": {
+      "main": [
+        [
+          {
+            "node": "Is CI Success?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Is CI Success?": {
+      "main": [
+        [
+          {
+            "node": "Calculate Retries",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Is CI Failed?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get PR Diff": {
+      "main": [
+        [
+          {
+            "node": "Get Multica Issue",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get Multica Issue": {
+      "main": [
+        [
+          {
+            "node": "LLM Review",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "LLM Review": {
+      "main": [
+        [
+          {
+            "node": "Post GitHub Comment",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Post GitHub Comment": {
+      "main": [
+        [
+          {
+            "node": "Add ai-reviewed Label",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Post Multica Result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Post Multica Result": {
+      "main": [
+        [
+          {
+            "node": "Is Approved?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Is Approved?": {
+      "main": [
+        [
+          {
+            "node": "Check Mergeable",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Increment Retry Label",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check Mergeable": {
+      "main": [
+        [
+          {
+            "node": "Is Mergeable?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Is Mergeable?": {
+      "main": [
+        [
+          {
+            "node": "Auto Merge PR",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Is Conflict?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Try Update Branch": {
+      "main": [
+        [
+          {
+            "node": "Update Succeeded?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Update Succeeded?": {
+      "main": [
+        [
+          {
+            "node": "Post Rebase Comment",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Post Conflict Comment",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Post Conflict Comment": {
+      "main": [
+        [
+          {
+            "node": "Notify Multica Conflict",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Post CI Failed Comment": {
+      "main": [
+        [
+          {
+            "node": "Add Label (Failed)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Is CI Failed?": {
+      "main": [
+        [
+          {
+            "node": "Post CI Failed Comment",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        []
+      ]
+    },
+    "Is Conflict?": {
+      "main": [
+        [
+          {
+            "node": "Try Update Branch",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        []
+      ]
+    },
+    "Calculate Retries": {
+      "main": [
+        [
+          {
+            "node": "Check Max Retries",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check Max Retries": {
+      "main": [
+        [
+          {
+            "node": "Get PR Diff",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Post Max Retries Comment",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Post Max Retries Comment": {
+      "main": [
+        [
+          {
+            "node": "Notify Max Retries Multica",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Notify Max Retries Multica": {
+      "main": [
+        [
+          {
+            "node": "Add Label (Failed)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  }
+}

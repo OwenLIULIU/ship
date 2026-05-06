@@ -1,0 +1,275 @@
+{
+  "name": "Global SRE Agent (Sentry Polling)",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "minutes",
+              "minutesInterval": 1
+            }
+          ]
+        }
+      },
+      "id": "schedule_trigger",
+      "name": "Schedule Trigger",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "url": "=https://sentry.io/api/0/projects/{{ $env.SENTRY_ORG }}/{{ $env.SENTRY_PROJECT }}/issues/?query=is:unresolved",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{ $env.SENTRY_AUTH_TOKEN }}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "fetch_sentry",
+      "name": "Fetch Sentry Issues",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.1,
+      "position": [
+        200,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "url": "=https://api.github.com/search/issues?q=repo:{{ $env.GITHUB_USER }}/harness_test_1+is:issue+\"{{ $json.id }}\"",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=token {{ $env.GITHUB_TOKEN }}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "search_github",
+      "name": "Search Existing Issue",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.1,
+      "position": [
+        400,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "number": [
+            {
+              "value1": "={{ $json.total_count }}",
+              "operation": "equal",
+              "value2": 0
+            }
+          ]
+        }
+      },
+      "id": "check_exists",
+      "name": "Is New Issue?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 1,
+      "position": [
+        600,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.OPENAI_BASE_URL.replace(/\\/$/, '') }}/chat/completions",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ { model: $env.OPENAI_MODEL_NAME, messages: [ { role: 'system', content: 'You are a strict SRE. Assess the following Sentry error. Output strictly JSON with two keys: \"title\" (Short descriptive title starting with [URGENT]), and \"body\" (Markdown description of the error and exact fix instructions).' }, { role: 'user', content: 'Project: ' + $('Fetch Sentry Issues').item.json.project.name + '\\nError: ' + $('Fetch Sentry Issues').item.json.title + '\\nCulprit: ' + $('Fetch Sentry Issues').item.json.culprit + '\\nDetails: ' + JSON.stringify($('Fetch Sentry Issues').item.json.metadata) } ], response_format: { type: 'json_object' } } }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{ $env.OPENAI_API_KEY }}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "llm_sre",
+      "name": "LLM SRE Diagnosis",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.1,
+      "position": [
+        800,
+        280
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const choices = $input.item.json.choices;\nif (!choices || choices.length === 0) return { error: 'No choices in LLM output' };\n\nconst contentStr = choices[0].message.content;\ntry {\n  const parsed = JSON.parse(contentStr);\n  // \u4ece Fetch Sentry Issues \u8282\u70b9\u62ff\u5230 Sentry ID\n  const sentryId = $('Fetch Sentry Issues').first().json.id;\n  \n  return {\n    title: parsed.title,\n    body: parsed.body + \"\\n\\n---\\n**Sentry ID**: \" + sentryId\n  };\n} catch (e) {\n  return {\n    error: 'JSON Parse Error',\n    raw: contentStr\n  };\n}"
+      },
+      "id": "parse_llm",
+      "name": "Parse LLM Output",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1000,
+        280
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=https://api.github.com/repos/{{ $env.GITHUB_USER }}/harness_test_1/issues",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ { title: $json.title, body: $json.body, labels: ['bug', 'SRE-Agent'] } }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=token {{ $env.GITHUB_TOKEN }}"
+            },
+            {
+              "name": "Accept",
+              "value": "application/vnd.github.v3+json"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "create_github_issue",
+      "name": "Create GitHub Issue",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.1,
+      "position": [
+        1200,
+        280
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=http://multica-backend:8080/api/issues?workspace_id={{ $env.DEFAULT_WORKSPACE_ID }}",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ { title: $node['Parse LLM Output'].json.title, description: $node['Parse LLM Output'].json.body + '\\n\\n[GitHub Issue](' + $json.html_url + ')\\n\\n**任务要求**\uff1a\u4fee\u590d\u5b8c\u6210\u540e\uff0c\u8bf7\u52a1\u5fc5\u5728 PR \u63cf\u8ff0\u4e2d\u5305\u542b \"Closes #' + $json.number + '\"\uff0c\u4ee5\u4fbf\u5728\u5408\u5e76\u540e\u81ea\u52a8\u5173\u95ed GitHub Issue\u3002', priority: 'high', status: 'todo', assignee_id: $env.DEFAULT_AGENT_ID } }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{ $env.MULTICA_API_TOKEN }}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "create_multica_task",
+      "name": "Create Multica Task",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.1,
+      "position": [
+        1400,
+        280
+      ]
+    }
+  ],
+  "connections": {
+    "Schedule Trigger": {
+      "main": [
+        [
+          {
+            "node": "Fetch Sentry Issues",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch Sentry Issues": {
+      "main": [
+        [
+          {
+            "node": "Search Existing Issue",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Search Existing Issue": {
+      "main": [
+        [
+          {
+            "node": "Is New Issue?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Is New Issue?": {
+      "main": [
+        [
+          {
+            "node": "LLM SRE Diagnosis",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "LLM SRE Diagnosis": {
+      "main": [
+        [
+          {
+            "node": "Parse LLM Output",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse LLM Output": {
+      "main": [
+        [
+          {
+            "node": "Create GitHub Issue",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Create GitHub Issue": {
+      "main": [
+        [
+          {
+            "node": "Create Multica Task",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": true,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "tags": [],
+  "id": "PollingSREAgent123"
+}

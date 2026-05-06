@@ -1,0 +1,20 @@
+# ==========================================
+# Harness Caddy Reverse Proxy Configuration
+# ==========================================
+# Domain: moyuba.top
+# Caddy will automatically obtain and renew TLS certificates.
+
+# Main application — Multica Frontend
+app.moyuba.top {
+    reverse_proxy multica-frontend:3000
+}
+
+# API endpoint — Multica Backend
+api.moyuba.top {
+    reverse_proxy multica-backend:8080
+}
+
+# Workflow engine — n8n
+n8n.moyuba.top {
+    reverse_proxy n8n:5678
+}

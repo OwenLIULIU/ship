@@ -1,0 +1,31 @@
+# Environment files (contain secrets)
+.env
+.env copy
+.env.prod
+
+# Agent binaries
+agents/
+
+# Docker volumes
+pgdata/
+n8n_data/
+
+# IDE
+.idea/
+.vscode/
+*.swp
+*.swo
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Node
+node_modules/
+.next/
+
+# Go
+*.exe
+*.dll
+*.so
+*.dylib

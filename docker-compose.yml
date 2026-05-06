@@ -1,0 +1,147 @@
+name: ship-console
+
+services:
+  postgres:
+    image: pgvector/pgvector:pg17
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres_password_change_me}
+      POSTGRES_MULTIPLE_DATABASES: multica,n8n
+    ports:
+      - "5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./postgres-init:/docker-entrypoint-initdb.d
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-postgres} -d postgres"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  multica-backend:
+    build:
+      context: ./multica
+      dockerfile: Dockerfile
+    depends_on:
+      postgres:
+        condition: service_healthy
+    ports:
+      - "${PORT:-8080}:8080"
+    volumes:
+      - backend_uploads:/app/data/uploads
+    environment:
+      DATABASE_URL: postgres://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres_password_change_me}@postgres:5432/multica?sslmode=disable
+      PORT: "8080"
+      JWT_SECRET: ${JWT_SECRET:-change-this-jwt-secret-in-production}
+      FRONTEND_ORIGIN: ${FRONTEND_ORIGIN:-http://localhost:3000}
+      APP_ENV: development
+      MULTICA_APP_URL: ${FRONTEND_ORIGIN:-http://localhost:3000}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      OPENAI_BASE_URL: ${OPENAI_BASE_URL:-}
+      OPENAI_MODEL_NAME: ${OPENAI_MODEL_NAME:-}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+    restart: unless-stopped
+
+  multica-frontend:
+    build:
+      context: ./multica
+      dockerfile: Dockerfile.web
+      args:
+        REMOTE_API_URL: http://multica-backend:8080
+    depends_on:
+      - multica-backend
+    ports:
+      - "${FRONTEND_PORT:-3000}:3000"
+    environment:
+      HOSTNAME: "0.0.0.0"
+    restart: unless-stopped
+
+  multica-daemon:
+    build:
+      context: ./multica
+      dockerfile: Dockerfile
+    command: ["./multica", "daemon", "start", "--foreground"]
+    depends_on:
+      - multica-backend
+    environment:
+      - MULTICA_SERVER_URL=http://multica-backend:8080
+      - MULTICA_TOKEN=${MULTICA_API_TOKEN}
+      - MULTICA_WORKSPACE_ID=${DEFAULT_WORKSPACE_ID}
+      - MULTICA_CURSOR_PATH=${MULTICA_CURSOR_PATH:-/app/agents/cursor-agent}
+      - MULTICA_GEMINI_PATH=${MULTICA_GEMINI_PATH:-/app/agents/gemini-agent}
+      - WORKSPACES_ROOT=/app/data/workspaces
+    volumes:
+      - daemon_workspaces:/app/data/workspaces
+      - ./agents:/app/agents:ro
+    restart: unless-stopped
+
+  n8n:
+    image: docker.n8n.io/n8nio/n8n:latest
+    depends_on:
+      postgres:
+        condition: service_healthy
+    ports:
+      - "${N8N_PORT:-5678}:5678"
+    environment:
+      - DB_TYPE=postgresdb
+      - DB_POSTGRESDB_HOST=postgres
+      - DB_POSTGRESDB_PORT=5432
+      - DB_POSTGRESDB_DATABASE=n8n
+      - DB_POSTGRESDB_USER=${POSTGRES_USER:-postgres}
+      - DB_POSTGRESDB_PASSWORD=${POSTGRES_PASSWORD:-postgres_password_change_me}
+      - N8N_ENCRYPTION_KEY=${N8N_ENCRYPTION_KEY:-generate-a-secure-key-here}
+      - N8N_BASIC_AUTH_ACTIVE=${N8N_BASIC_AUTH_ACTIVE:-true}
+      - N8N_BASIC_AUTH_USER=${N8N_BASIC_AUTH_USER:-admin}
+      - N8N_BASIC_AUTH_PASSWORD=${N8N_BASIC_AUTH_PASSWORD:-admin_password}
+      - OPENAI_API_KEY=${OPENAI_API_KEY:-}
+      - OPENAI_BASE_URL=${OPENAI_BASE_URL:-}
+      - OPENAI_MODEL_NAME=${OPENAI_MODEL_NAME:-}
+      - WEBHOOK_URL=http://localhost:${N8N_PORT:-5678}
+      - N8N_BLOCK_ENV_ACCESS_IN_NODE=false
+      - GITHUB_TOKEN=${GITHUB_TOKEN:-}
+      - GITHUB_USER=${GITHUB_USER:-}
+      - MULTICA_API_TOKEN=${MULTICA_API_TOKEN:-}
+      - SENTRY_AUTH_TOKEN=${SENTRY_AUTH_TOKEN:-}
+      - SENTRY_ORG=${SENTRY_ORG:-}
+      - SENTRY_PROJECT=${SENTRY_PROJECT:-}
+      - DEFAULT_AGENT_ID=${DEFAULT_AGENT_ID:-}
+      - DEFAULT_WORKSPACE_ID=${DEFAULT_WORKSPACE_ID:-}
+    volumes:
+      - n8n_data:/home/node/.n8n
+    restart: unless-stopped
+
+  n8n-init:
+    image: alpine:3.21
+    depends_on:
+      - n8n
+    environment:
+      - N8N_URL=http://n8n:5678
+      - N8N_BASIC_AUTH_USER=${N8N_BASIC_AUTH_USER:-admin}
+      - N8N_BASIC_AUTH_PASSWORD=${N8N_BASIC_AUTH_PASSWORD:-admin_password}
+      - WORKFLOW_DIR=/workflows
+    volumes:
+      - ./scripts/n8n-import.sh:/usr/local/bin/n8n-import.sh:ro
+      - ./sentry_sre_n8n_workflow.json:/workflows/sentry_sre_n8n_workflow.json:ro
+      - ./pr_reviewer_n8n_workflow.json:/workflows/pr_reviewer_n8n_workflow.json:ro
+    entrypoint: ["/bin/sh", "/usr/local/bin/n8n-import.sh"]
+    restart: "no"
+
+  github-runner:
+    image: myoung34/github-runner:latest
+    restart: unless-stopped
+    environment:
+      - REPO_URL=https://github.com/{{ GITHUB_USER }}/harness_test_1
+      - RUNNER_NAME=local-harness-runner
+      - RUNNER_TOKEN=${GITHUB_RUNNER_TOKEN}
+      - RUNNER_WORKDIR=/tmp/runner/work
+      - LABELS=local,self-hosted
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - /tmp/runner:/tmp/runner
+
+volumes:
+  pgdata:
+  backend_uploads:
+  n8n_data:
+  daemon_workspaces:
